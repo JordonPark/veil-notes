@@ -50,6 +50,13 @@ jobs:
           bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleIdentifier' "$archive/Info.plist")
           test "$bundle_id" = com.jordonpark.veilNotes
 
+          # Refresh vendor signatures before Xcode applies the distribution identity.
+          for name in TensorFlowLiteC TensorFlowLiteCMetal TensorFlowLiteCCoreML; do
+            framework="$archive/Products/Applications/Runner.app/Frameworks/$name.framework"
+            codesign --force --sign - "$framework"
+            codesign --verify --strict "$framework"
+          done
+
           options="$scratch/ExportOptions.plist"
           plutil -create xml1 "$options"
           plutil -insert method -string app-store-connect "$options"
