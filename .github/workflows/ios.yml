@@ -1,0 +1,22 @@
+name: Veil iPhone
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  archive:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Flutter
+        run: |
+          git clone --depth 1 --branch 3.50.1 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Build Veil
+        run: |
+          xcodebuild -version
+          flutter pub get --enforce-lockfile
+          flutter build ipa --release --no-codesign --no-pub --build-number="$GITHUB_RUN_NUMBER"
