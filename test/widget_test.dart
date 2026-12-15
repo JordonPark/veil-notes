@@ -1,9 +1,20 @@
+import 'dart:typed_data';
+
+import 'package:veil_notes/face.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:veil_notes/main.dart';
 
 void main() {
+  test('180도 보정 시 모서리 위치와 색상 채널을 유지하고 두 번 돌리면 복원된다', () {
+    final input = Uint8List.fromList([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    final original = input.toList();
+    rotateBgr180(input);
+    expect(input, [10, 11, 12, 7, 8, 9, 4, 5, 6, 1, 2, 3]);
+    rotateBgr180(input);
+    expect(input, original);
+  });
   testWidgets('인증 전에는 편집기와 공유 버튼을 표시하지 않는다', (tester) async {
     await tester.pumpWidget(const CupertinoApp(home: Vault()));
     expect(find.text('생체 인증으로 시작'), findsOneWidget);

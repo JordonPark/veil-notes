@@ -41,6 +41,7 @@ class _VaultState extends State<Vault> with WidgetsBindingObserver {
   String biometric = '생체 인증';
   Size? windowSize;
   int displayRevision = 0;
+  bool rotated = false;
   String message = '생체 인증으로 본인을 확인한 뒤 전면 카메라로\n메모를 사용하는 동안 얼굴을 확인해요.';
   Float32List? profile, candidate;
   List<String> notes = [];
@@ -129,7 +130,7 @@ class _VaultState extends State<Vault> with WidgetsBindingObserver {
       FocusManager.instance.primaryFocus?.unfocus();
       setState(() {
         visible = false;
-        message = '혼자서 카메라를 바라봐 주세요.';
+        message = '카메라 사용 중 · 혼자서 정면을 봐 주세요.';
       });
     }
     final elapsed = lostAt == null ? 0 : clock.elapsedMilliseconds - lostAt;
@@ -188,7 +189,7 @@ class _VaultState extends State<Vault> with WidgetsBindingObserver {
       setState(
         () => message = profile == null
             ? '얼굴 등록 중 · 혼자서 정면을 봐 주세요.'
-            : '카메라를 바라봐 주세요.',
+            : '얼굴 확인 중 · 정면을 바라봐 주세요.',
       );
       hide();
       await controller.startImageStream((frame) => check(frame, id));
@@ -208,12 +209,17 @@ class _VaultState extends State<Vault> with WidgetsBindingObserver {
     final revision = displayRevision;
     analyzing = true;
     try {
-      final sample = await reader.read(frame);
+      final result = await reader.read(frame, rotated: rotated);
       if (id != session || revision != displayRevision) return;
-      if (sample == null || clock.elapsedMilliseconds - now >= 1000) {
+      if (result == null || clock.elapsedMilliseconds - now >= 1000) {
         hide();
         return;
       }
+      if (rotated != result.rotated) {
+        hide();
+        rotated = result.rotated;
+      }
+      final sample = result.embedding;
       final reference = profile ?? candidate ?? sample;
       if (!reader.matches(reference, sample)) {
         hide();
@@ -326,26 +332,16 @@ class _VaultState extends State<Vault> with WidgetsBindingObserver {
                   child: SingleChildScrollView(
                     child: Column(
                       children: [
-                        if (camera?.value.isInitialized == true)
-                          ClipOval(
-                            child: SizedBox(
-                              width: 180,
-                              height: 180,
-                              child: FittedBox(
-                                fit: BoxFit.cover,
-                                child: SizedBox(
-                                  width: 180,
-                                  child: CameraPreview(camera!),
-                                ),
-                              ),
-                            ),
-                          )
-                        else
-                          Image.asset(
-                            'assets/brand/veil-scan.png',
-                            width: 160,
-                            height: 160,
-                            excludeFromSemantics: true,
+                        Image.asset(
+                          'assets/brand/veil-scan.png',
+                          width: 160,
+                          height: 160,
+                          excludeFromSemantics: true,
+                        ),
+                        if (camera != null)
+                          const Padding(
+                            padding: EdgeInsets.only(top: 12),
+                            child: CupertinoActivityIndicator(),
                           ),
                         const SizedBox(height: 24),
                         Text(
