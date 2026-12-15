@@ -1,6 +1,11 @@
 name: Veil iPhone
 on:
   workflow_dispatch:
+    inputs:
+      upload:
+        type: boolean
+        description: Upload to internal TestFlight
+        default: false
 permissions:
   contents: read
 jobs:
@@ -20,3 +25,41 @@ jobs:
           xcodebuild -version
           flutter pub get --enforce-lockfile
           flutter build ipa --release --no-codesign --no-pub --build-number="$GITHUB_RUN_NUMBER"
+
+      - name: Sign and upload to App Store Connect
+        if: inputs.upload && github.ref == 'refs/heads/main'
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          if [[ ! "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ || ! "$ASC_KEY_ID" =~ ^[A-Z0-9]{10}$ || -z "$ASC_ISSUER_ID" || -z "$ASC_PRIVATE_KEY" ]]; then
+            echo '::error::Missing App Store Connect signing credentials.'
+            exit 1
+          fi
+
+          umask 077
+          scratch=$(mktemp -d "$RUNNER_TEMP/veil-sign.XXXXXX")
+          trap 'rm -rf "$scratch"' EXIT
+          key="$scratch/AuthKey_$ASC_KEY_ID.p8"
+          printf '%s\n' "$ASC_PRIVATE_KEY" > "$key"
+          unset ASC_PRIVATE_KEY
+
+          archive="$PWD/build/ios/archive/Runner.xcarchive"
+          bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleIdentifier' "$archive/Info.plist")
+          test "$bundle_id" = com.jordonpark.veilNotes
+
+          options="$scratch/ExportOptions.plist"
+          plutil -create xml1 "$options"
+          plutil -insert method -string app-store-connect "$options"
+          plutil -insert destination -string upload "$options"
+          plutil -insert signingStyle -string automatic "$options"
+          plutil -insert teamID -string "$APPLE_TEAM_ID" "$options"
+          plutil -insert manageAppVersionAndBuildNumber -bool NO "$options"
+          plutil -insert testFlightInternalTestingOnly -bool YES "$options"
+
+          xcodebuild -exportArchive -archivePath "$archive" \
+            -exportPath "$scratch/export" -exportOptionsPlist "$options" \
+            -allowProvisioningUpdates -authenticationKeyPath "$key" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
