@@ -7,6 +7,30 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:veil_notes/main.dart';
 
 void main() {
+  testWidgets('반복 미인식으로 잠금이 늦춰지지 않고 5초에 잠긴다', (tester) async {
+    var locks = 0;
+    final grace = FaceGrace(Stopwatch(), () => locks++);
+    grace.begin(0);
+    await tester.pump(const Duration(seconds: 3));
+    grace.begin(3000);
+    await tester.pump(const Duration(milliseconds: 1999));
+    expect(locks, 0);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(locks, 1);
+  });
+  testWidgets('5초 전 재확인하면 잠금을 취소하고 다음 이탈부터 다시 센다', (tester) async {
+    var locks = 0;
+    final grace = FaceGrace(Stopwatch(), () => locks++);
+    grace.begin(0);
+    await tester.pump(const Duration(milliseconds: 4900));
+    grace.reset();
+    expect(grace.waiting, isFalse);
+    await tester.pump(const Duration(seconds: 1));
+    expect(locks, 0);
+    grace.begin(0);
+    await tester.pump(const Duration(seconds: 5));
+    expect(locks, 1);
+  });
   test('180도 보정 시 모서리 위치와 색상 채널을 유지하고 두 번 돌리면 복원된다', () {
     final input = Uint8List.fromList([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     final original = input.toList();

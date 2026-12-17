@@ -35,7 +35,8 @@ class _VaultState extends State<Vault> with WidgetsBindingObserver {
   final auth = LocalAuthentication();
   final clock = Stopwatch()..start();
   CameraController? camera;
-  Timer? expiry, timeout;
+  Timer? expiry;
+  late final grace = FaceGrace(clock, lock);
   int session = 0, lastFrame = -1000, verifiedAt = -1000, hits = 0;
   bool starting = false, analyzing = false, visible = false, failed = false;
   String biometric = '생체 인증';
@@ -50,7 +51,10 @@ class _VaultState extends State<Vault> with WidgetsBindingObserver {
   final editor = TextEditingController();
   Future<void> writes = Future.value();
 
-  bool get active => visible && clock.elapsedMilliseconds - verifiedAt < 1000;
+  bool get active =>
+      visible &&
+      !grace.waiting &&
+      clock.elapsedMilliseconds - verifiedAt < 1000;
   @override
   void initState() {
     super.initState();
@@ -79,7 +83,7 @@ class _VaultState extends State<Vault> with WidgetsBindingObserver {
     if (size == windowSize) return;
     windowSize = size;
     displayRevision++;
-    if (camera != null) hide();
+    if (camera != null) awaitFace(cover: true);
   }
 
   @override
@@ -95,8 +99,7 @@ class _VaultState extends State<Vault> with WidgetsBindingObserver {
   void lock([String reason = '메모가 잠겼어요']) {
     session++;
     expiry?.cancel();
-    timeout?.cancel();
-    timeout = null;
+    grace.reset();
     unawaited(camera?.dispose());
     camera = null;
     visible = false;
@@ -114,27 +117,28 @@ class _VaultState extends State<Vault> with WidgetsBindingObserver {
     session++;
     WidgetsBinding.instance.removeObserver(this);
     expiry?.cancel();
-    timeout?.cancel();
-    timeout = null;
+    grace.reset();
     unawaited(camera?.dispose());
     editor.dispose();
     super.dispose();
   }
 
-  void hide({int? lostAt}) {
+  void awaitFace({int? lostAt, bool cover = false}) {
     if (camera == null) return;
     hits = 0;
     candidate = null;
     expiry?.cancel();
-    if (visible) {
+    final wasWaiting = grace.waiting;
+    grace.begin(lostAt ?? clock.elapsedMilliseconds);
+    if (visible && (!wasWaiting || cover)) {
       FocusManager.instance.primaryFocus?.unfocus();
       setState(() {
-        visible = false;
-        message = '카메라 사용 중 · 혼자서 정면을 봐 주세요.';
+        if (cover) {
+          visible = false;
+          message = '카메라 사용 중 · 혼자서 정면을 봐 주세요.';
+        }
       });
     }
-    final elapsed = lostAt == null ? 0 : clock.elapsedMilliseconds - lostAt;
-    timeout ??= Timer(Duration(milliseconds: 5000 - elapsed), lock);
   }
 
   Future<void> start() async {
@@ -191,7 +195,7 @@ class _VaultState extends State<Vault> with WidgetsBindingObserver {
             ? '얼굴 등록 중 · 혼자서 정면을 봐 주세요.'
             : '얼굴 확인 중 · 정면을 바라봐 주세요.',
       );
-      hide();
+      awaitFace();
       await controller.startImageStream((frame) => check(frame, id));
     } on CameraException {
       if (id == session) lock('설정에서 카메라 접근을 허용해 주세요.');
@@ -212,17 +216,17 @@ class _VaultState extends State<Vault> with WidgetsBindingObserver {
       final result = await reader.read(frame, rotated: rotated);
       if (id != session || revision != displayRevision) return;
       if (result == null || clock.elapsedMilliseconds - now >= 1000) {
-        hide();
+        awaitFace();
         return;
       }
       if (rotated != result.rotated) {
-        hide();
+        awaitFace();
         rotated = result.rotated;
       }
       final sample = result.embedding;
       final reference = profile ?? candidate ?? sample;
       if (!reader.matches(reference, sample)) {
-        hide();
+        awaitFace();
         return;
       }
       candidate ??= sample;
@@ -234,15 +238,19 @@ class _VaultState extends State<Vault> with WidgetsBindingObserver {
         hits = 0;
         return;
       }
+      final refresh = !visible || grace.waiting;
+      if (grace.expired) {
+        lock();
+        return;
+      }
       verifiedAt = now;
-      timeout?.cancel();
-      timeout = null;
+      grace.reset();
       expiry?.cancel();
       expiry = Timer(
         Duration(milliseconds: 1000 - (clock.elapsedMilliseconds - now)),
-        () => hide(lostAt: now),
+        () => awaitFace(lostAt: now),
       );
-      if (!visible) setState(() => visible = true);
+      if (refresh) setState(() => visible = true);
     } catch (_) {
       if (id == session) lock('얼굴 확인이 중단됐어요. 다시 시도해 주세요.');
     } finally {
@@ -306,6 +314,7 @@ class _VaultState extends State<Vault> with WidgetsBindingObserver {
       navigationBar: CupertinoNavigationBar(
         leading:
             visible &&
+                !grace.waiting &&
                 selected != null &&
                 !useSplitView(MediaQuery.sizeOf(context))
             ? CupertinoButton(
@@ -314,7 +323,13 @@ class _VaultState extends State<Vault> with WidgetsBindingObserver {
                 child: const Text('목록'),
               )
             : null,
-        middle: Text(visible ? '얼굴 확인 중' : 'Veil'),
+        middle: Text(
+          !visible
+              ? 'Veil'
+              : grace.waiting
+              ? '잠금 대기 중'
+              : '얼굴 확인 중',
+        ),
         trailing: camera == null
             ? null
             : CupertinoButton(
@@ -327,7 +342,7 @@ class _VaultState extends State<Vault> with WidgetsBindingObserver {
         child: Padding(
           padding: const EdgeInsets.all(20),
           child: visible
-              ? workspace()
+              ? IgnorePointer(ignoring: grace.waiting, child: workspace())
               : Center(
                   child: SingleChildScrollView(
                     child: Column(
@@ -532,5 +547,30 @@ class NoteLayout extends StatelessWidget {
         ),
       ],
     );
+  }
+}
+
+/// The first missed frame starts the window. Repeated misses cannot extend it.
+class FaceGrace {
+  FaceGrace(this.clock, this.onLock);
+  final Stopwatch clock;
+  final VoidCallback onLock;
+  Timer? _timer;
+  int _deadline = 0;
+  bool get waiting => _timer != null;
+  bool get expired => waiting && clock.elapsedMilliseconds >= _deadline;
+
+  void begin(int lostAt) {
+    if (waiting) return;
+    _deadline = lostAt + 5000;
+    _timer = Timer(
+      Duration(milliseconds: _deadline - clock.elapsedMilliseconds),
+      onLock,
+    );
+  }
+
+  void reset() {
+    _timer?.cancel();
+    _timer = null;
   }
 }
